@@ -1,4 +1,4 @@
-import { Outlet, Link } from 'react-router-dom';
+import { Outlet, Link, useMatch } from 'react-router-dom';
 import { ShoppingBag } from 'lucide-react';
 import { CartDrawer } from '@/components/cart/CartDrawer';
 import { useCart } from '@/contexts/CartContext';
@@ -12,6 +12,8 @@ import { MobileFavoritesProvider } from '@/contexts/MobileFavoritesContext';
 function MobileStoreFrame() {
   const { totalItems, setIsCartOpen } = useCart();
   const homePath = useStorefrontPath('/');
+  const productPage = useMatch('/mobile-store/product/:slug');
+  const checkoutPage = useMatch('/mobile-store/checkout');
 
   return (
     <div className="min-h-[100svh] bg-background pb-[calc(4rem+env(safe-area-inset-bottom))]">
@@ -30,7 +32,7 @@ function MobileStoreFrame() {
       <MobileStoreFooter />
       <CartDrawer />
       <MobileActionBar />
-      <MobileChatDock />
+      {!productPage && !checkoutPage && <MobileChatDock />}
     </div>
   );
 }

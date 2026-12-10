@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mapCartToCheckoutItems } from './checkout';
+import { calculateCheckoutAmounts, mapCartToCheckoutItems } from './checkout';
 import type { CartItem } from '@/types';
 
 const product = {
@@ -10,6 +10,12 @@ const product = {
   seo_keywords: null, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
   metadata: {},
 } as CartItem['product'];
+
+it('matches checkout GST rounding after rounding the coupon discount to paise', () => {
+  expect(calculateCheckoutAmounts(149)).toEqual({ gstAmount: 7.45, productsTotal: 156.45 });
+  expect(calculateCheckoutAmounts(1.01, 0.105)).toEqual({ gstAmount: 0.05, productsTotal: 0.95 });
+  expect(calculateCheckoutAmounts(100, 120)).toEqual({ gstAmount: 0, productsTotal: 0 });
+});
 
 describe('mapCartToCheckoutItems', () => {
   it('sends the selected variant and quantity without trusting client prices', () => {

@@ -16,22 +16,20 @@ import {
   Truck,
   ArrowLeft,
   Flame,
-  CheckCircle2,
 } from 'lucide-react';
-import { cn } from '@/lib/utils';
-
-const FREE_SHIPPING_THRESHOLD = 1499;
+import { calculateCheckoutAmounts, COURIER_QUOTE_LABEL, COURIER_QUOTE_NOTE } from '@/lib/checkout';
 
 export default function Cart() {
   const navigate = useNavigate();
   const checkoutPath = useStorefrontPath('/checkout');
+  const shopPath = useStorefrontPath('/shop');
+  const giftBoxPath = useStorefrontPath('/gift-box');
   const { items, removeItem, updateQuantity, totalPrice, totalItems, clearCart } = useCart();
 
-  const amountNeeded = Math.max(0, FREE_SHIPPING_THRESHOLD - totalPrice);
-  const progressPercent = Math.min(100, (totalPrice / FREE_SHIPPING_THRESHOLD) * 100);
+  const { gstAmount, productsTotal } = calculateCheckoutAmounts(totalPrice);
 
   return (
-    <div className="container-luxury py-8 md:py-14 animate-fade-in space-y-8">
+    <div className="container-luxury py-8 md:py-14 motion-safe:animate-fade-in space-y-8">
       <SeoHelmet
         title="Your Shopping Bag | Sereniquee Candles"
         description="Review your handcrafted luxury soy candles and bespoke gift hampers before secure checkout."
@@ -41,7 +39,7 @@ export default function Cart() {
       {/* Header breadcrumb & title */}
       <div>
         <Link
-          to="/shop"
+          to={shopPath}
           className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors mb-3"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
@@ -67,39 +65,6 @@ export default function Cart() {
         </div>
       </div>
 
-      {/* Free Shipping Milestone Alert */}
-      {items.length > 0 && (
-        <div className="rounded-xl border border-amber-200/80 bg-amber-50/80 dark:bg-amber-950/20 p-4 sm:p-5">
-          <div className="flex items-center justify-between text-xs sm:text-sm font-medium text-amber-900 dark:text-amber-200 mb-2">
-            <span className="flex items-center gap-2">
-              <Truck className="h-4 w-4 text-amber-700 dark:text-amber-400" />
-              {amountNeeded > 0 ? (
-                <span>
-                  Add <strong className="text-foreground font-bold">₹{amountNeeded.toFixed(0)}</strong> more for <strong>Free Express Shipping across India</strong>
-                </span>
-              ) : (
-                <span className="text-emerald-700 dark:text-emerald-400 font-semibold flex items-center gap-1.5">
-                  <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                  You&apos;ve unlocked Complimentary Express Delivery!
-                </span>
-              )}
-            </span>
-            <span className="text-xs text-muted-foreground hidden sm:inline">Free shipping at ₹{FREE_SHIPPING_THRESHOLD}</span>
-          </div>
-          <div className="h-2 w-full bg-amber-200/70 dark:bg-amber-900/40 rounded-full overflow-hidden">
-            <div
-              className={cn(
-                'h-full transition-all duration-500 ease-out rounded-full',
-                amountNeeded === 0
-                  ? 'bg-emerald-600'
-                  : 'bg-gradient-to-r from-amber-600 to-amber-500'
-              )}
-              style={{ width: `${progressPercent}%` }}
-            />
-          </div>
-        </div>
-      )}
-
       {/* Main Cart Content */}
       {items.length === 0 ? (
         /* Empty State */
@@ -114,12 +79,12 @@ export default function Cart() {
             There are no candles in your bag yet. Browse our handcrafted scents or build a bespoke gift box with personalized calligraphy.
           </p>
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
-            <Link to="/shop" className="w-full sm:w-auto">
+            <Link to={shopPath} className="w-full sm:w-auto">
               <Button size="lg" className="w-full bg-primary text-primary-foreground hover:bg-primary/90 px-8 py-6 rounded-xl">
                 Explore Collection
               </Button>
             </Link>
-            <Link to="/gift-box" className="w-full sm:w-auto">
+            <Link to={giftBoxPath} className="w-full sm:w-auto">
               <Button size="lg" variant="outline" className="w-full border-amber-300 text-amber-900 hover:bg-amber-50 px-8 py-6 rounded-xl">
                 <Gift className="h-4 w-4 mr-2 text-amber-700" />
                 Build Gift Hamper
@@ -262,30 +227,19 @@ export default function Cart() {
                     ₹{totalPrice.toLocaleString('en-IN')}
                   </span>
                 </div>
-                <div className="flex justify-between items-center pt-2">
-                  <span className="text-muted-foreground">Express Courier Shipping</span>
-                  <span className="font-medium">
-                    {totalPrice >= FREE_SHIPPING_THRESHOLD ? (
-                      <span className="text-emerald-600 font-semibold">Free</span>
-                    ) : (
-                      'Calculated next step'
-                    )}
-                  </span>
-                </div>
-                <div className="flex justify-between items-center pt-2">
-                  <span className="text-muted-foreground">GST & Packaging</span>
-                  <span className="text-muted-foreground">Included</span>
-                </div>
-                <div className="flex justify-between items-baseline pt-3">
-                  <span className="font-serif text-lg font-semibold text-foreground">Estimated Total</span>
+                <div className="flex justify-between pt-2"><span className="text-muted-foreground">GST (5%)</span><span>₹{gstAmount.toFixed(2)}</span></div>
+                <div className="flex justify-between gap-2 pt-2"><span className="text-muted-foreground">Courier shipping</span><span>{COURIER_QUOTE_LABEL}</span></div>
+                <div className="flex justify-between items-baseline gap-2 pt-3">
+                  <span className="font-serif text-lg font-semibold text-foreground">Estimated product total</span>
                   <div className="text-right">
                     <span className="font-serif text-2xl font-bold text-foreground">
-                      ₹{totalPrice.toLocaleString('en-IN')}
+                      ₹{productsTotal.toFixed(2)}
                     </span>
-                    <p className="text-[11px] text-muted-foreground mt-0.5">Taxes included</p>
                   </div>
                 </div>
               </div>
+
+              <p className="text-xs leading-relaxed text-muted-foreground">{COURIER_QUOTE_NOTE}</p>
 
               {/* Checkout CTA */}
               <Button
@@ -309,7 +263,7 @@ export default function Cart() {
                 </div>
                 <div className="flex items-center gap-2">
                   <Sparkles className="h-4 w-4 text-amber-700 shrink-0" />
-                  <span>UPI, NetBanking, Credit/Debit & COD Accepted</span>
+                  <span>UPI and cash on delivery</span>
                 </div>
               </div>
             </div>

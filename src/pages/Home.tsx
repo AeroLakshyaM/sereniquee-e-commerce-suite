@@ -201,7 +201,7 @@ export default function Home() {
                 </div>
               </div>
               <div className="flex items-center justify-between text-xs text-white/80 border-t border-white/10 pt-3">
-                <span>Free Express Shipping Across India</span>
+                <span>Courier shipping quoted after order</span>
                 <span className="text-amber-300 font-semibold">From ₹1,899</span>
               </div>
             </div>

@@ -13,7 +13,6 @@ import { ArrowRight, Loader2, Search, Sparkles } from 'lucide-react';
 import { useStorefrontBasePath, useStorefrontPath } from '@/contexts/StorefrontContext';
 
 export default function Shop() {
-  const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchParams, setSearchParams] = useSearchParams();
   const [quickViewProduct, setQuickViewProduct] = useState<Product | null>(null);
   const basePath = useStorefrontBasePath();
@@ -21,7 +20,7 @@ export default function Shop() {
   const [mobileSearch, setMobileSearch] = useState(searchQuery);
   const customOrdersPath = useStorefrontPath('/custom-orders');
   const shopPath = useStorefrontPath('/shop');
-  const categoryFromUrl = searchParams.get('category');
+  const selectedCategory = searchParams.get('category') || 'all';
   
   const {
     data,
@@ -36,21 +35,18 @@ export default function Shop() {
     [data],
   );
 
-  // Set category from URL on mount
   useEffect(() => {
-    if (categoryFromUrl && categoryFromUrl !== selectedCategory) {
-      setSelectedCategory(categoryFromUrl);
-    }
-  }, [categoryFromUrl, selectedCategory]);
+    setMobileSearch(searchQuery);
+  }, [searchQuery]);
 
   const handleCategoryChange = (category: string) => {
-    setSelectedCategory(category);
+    const next = new URLSearchParams(searchParams);
     if (category === 'all') {
-      searchParams.delete('category');
+      next.delete('category');
     } else {
-      searchParams.set('category', category);
+      next.set('category', category);
     }
-    setSearchParams(searchParams);
+    setSearchParams(next);
   };
 
   return (
@@ -78,7 +74,7 @@ export default function Shop() {
       </div>
 
       {/* Header */}
-      <div className="text-center mb-12">
+      <div className="mb-6 text-center md:mb-8">
         <p className="text-sm uppercase tracking-[0.2em] text-muted-foreground mb-3">
           Our Collection
         </p>
@@ -95,7 +91,6 @@ export default function Shop() {
         )}
       </div>
 
-      {basePath && (
         <form
           role="search"
           onSubmit={(event) => {
@@ -105,7 +100,7 @@ export default function Shop() {
             else next.delete('search');
             setSearchParams(next);
           }}
-          className="mx-auto mb-7 flex max-w-xl gap-2"
+          className={`mx-auto mb-5 flex max-w-xl gap-2 ${basePath ? '' : 'md:hidden'}`}
         >
           <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -113,14 +108,14 @@ export default function Shop() {
           </div>
           <Button type="submit" className="h-12 rounded-xl">Search</Button>
         </form>
-      )}
 
       {/* Category Filter */}
-      <div className="flex flex-wrap justify-center gap-3 mb-12">
+      <div role="group" aria-label="Candle categories" className="mb-7 flex gap-2 overflow-x-auto pb-2 md:flex-wrap md:justify-center">
         <Button
           variant={selectedCategory === 'all' ? 'default' : 'outline'}
           onClick={() => handleCategoryChange('all')}
-          className={selectedCategory === 'all' ? 'bg-primary text-primary-foreground' : ''}
+          aria-pressed={selectedCategory === 'all'}
+          className="min-h-11 shrink-0"
         >
           All Products
         </Button>
@@ -129,7 +124,8 @@ export default function Shop() {
             key={category.id}
             variant={selectedCategory === category.slug ? 'default' : 'outline'}
             onClick={() => handleCategoryChange(category.slug)}
-            className={selectedCategory === category.slug ? 'bg-primary text-primary-foreground' : ''}
+            aria-pressed={selectedCategory === category.slug}
+            className="min-h-11 shrink-0"
           >
             {category.name}
           </Button>

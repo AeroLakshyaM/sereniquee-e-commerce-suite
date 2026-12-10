@@ -1,4 +1,5 @@
 import { ReactNode } from 'react';
+import { useMatch } from 'react-router-dom';
 import { Navbar } from './Navbar';
 import { Footer } from './Footer';
 import { CartDrawer } from '@/components/cart/CartDrawer';
@@ -9,6 +10,8 @@ interface LayoutProps {
 }
 
 export function Layout({ children }: LayoutProps) {
+  const productPage = useMatch('/product/:slug');
+  const checkoutPage = useMatch('/checkout');
   return (
     <div className="min-h-screen flex flex-col">
       <Navbar />
@@ -17,7 +20,7 @@ export function Layout({ children }: LayoutProps) {
       </main>
       <Footer />
       <CartDrawer />
-      <WhatsAppButton />
+      {!productPage && !checkoutPage && <WhatsAppButton />}
     </div>
   );
 }

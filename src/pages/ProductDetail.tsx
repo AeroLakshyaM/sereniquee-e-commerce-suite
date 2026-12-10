@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useProductBySlug } from '@/hooks/useProducts';
+import { useProductVariants } from '@/hooks/useVariants';
 import { useCart } from '@/contexts/CartContext';
 import { SeoHelmet } from '@/components/layout/SeoHelmet';
 import { Button } from '@/components/ui/button';
@@ -44,6 +45,7 @@ import { useWishlist, useAddToWishlist, useRemoveFromWishlist } from '@/hooks/us
 import { useReviewStats } from '@/hooks/useReviews';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
+import { COURIER_QUOTE_LABEL } from '@/lib/checkout';
 
 const WHATSAPP_STORE_NUMBER = '919827310636';
 
@@ -52,21 +54,36 @@ function formatPrice(price: number): string {
 }
 
 export default function ProductDetail() {
+  const { slug } = useParams<{ slug: string }>();
+  return <ProductDetailView key={slug} slug={slug} />;
+}
+
+function ProductDetailView({ slug }: { slug: string }) {
   const storePath = useStorefrontPath;
   const storeBasePath = useStorefrontBasePath();
-  const { slug } = useParams<{ slug: string }>();
   const navigate = useNavigate();
-  const { data: product, isLoading } = useProductBySlug(slug!);
+  const { data: product, isLoading } = useProductBySlug(slug);
+  const variantsQuery = useProductVariants(product?.id ?? '');
+  const variants = variantsQuery.data ?? [];
   const { addItem } = useCart();
   const { toast } = useToast();
 
   const [quantity, setQuantity] = useState(1);
+  const [selectedVariantId, setSelectedVariantId] = useState<string>();
   const [selectedImageIndex, setSelectedImageIndex] = useState(0);
   const [isImagePreviewOpen, setIsImagePreviewOpen] = useState(false);
   const [showStickyBar, setShowStickyBar] = useState(false);
   const [isAddedRecently, setIsAddedRecently] = useState(false);
 
   const mainCtaRef = useRef<HTMLDivElement>(null);
+  const addedTimeout = useRef<ReturnType<typeof setTimeout>>();
+  const selectedVariant = variants.find(variant => variant.id === selectedVariantId)
+    ?? variants.find(variant => variant.is_default && variant.stock_quantity > 0)
+    ?? variants.find(variant => variant.stock_quantity > 0) ?? variants[0];
+  const unitPrice = selectedVariant?.price ?? product?.price ?? 0;
+  const stock = selectedVariant?.stock_quantity ?? product?.stock_quantity ?? 0;
+  const purchaseQuantity = Math.min(quantity, Math.max(1, stock));
+  const canPurchase = !variantsQuery.isPending && !variantsQuery.isError && stock > 0;
 
   // Review stats
   const { data: reviewStats } = useReviewStats(product?.id || '');
@@ -86,6 +103,7 @@ export default function ProductDetail() {
 
   // Track main CTA visibility to show/hide sticky bottom bar on mobile
   useEffect(() => {
+    if (!mainCtaRef.current || !('IntersectionObserver' in window)) return;
     const observer = new IntersectionObserver(
       ([entry]) => {
         // When main CTA is NOT intersecting and is above the viewport, show sticky bar
@@ -94,23 +112,22 @@ export default function ProductDetail() {
       { threshold: 0.1 }
     );
 
-    const ctaEl = mainCtaRef.current;
-    if (ctaEl) observer.observe(ctaEl);
-
-    return () => {
-      if (ctaEl) observer.unobserve(ctaEl);
-    };
+    observer.observe(mainCtaRef.current);
+    return () => observer.disconnect();
   }, [product]);
 
+  useEffect(() => () => clearTimeout(addedTimeout.current), []);
+
   const handleAddToCart = () => {
-    if (!product) return;
-    addItem(product, quantity);
+    if (!product || !canPurchase) return;
+    addItem(product, purchaseQuantity, selectedVariant);
     setIsAddedRecently(true);
-    setTimeout(() => setIsAddedRecently(false), 2000);
+    clearTimeout(addedTimeout.current);
+    addedTimeout.current = setTimeout(() => setIsAddedRecently(false), 2000);
 
     toast({
       title: 'Added to your bag',
-      description: `${quantity}× ${product.name} (₹${formatPrice(product.price * quantity)})`,
+      description: `${purchaseQuantity} × ${product.name}${selectedVariant ? ` · ${selectedVariant.name}` : ''} (₹${formatPrice(unitPrice * purchaseQuantity)})`,
     });
   };
 
@@ -151,7 +168,7 @@ export default function ProductDetail() {
   const scrollToReviews = () => {
     const reviewsEl = document.getElementById('reviews');
     if (reviewsEl) {
-      reviewsEl.scrollIntoView({ behavior: 'smooth' });
+      reviewsEl.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
     }
   };
 
@@ -176,6 +193,8 @@ export default function ProductDetail() {
     );
   }
 
+  const reviewCount = reviewStats?.totalReviews ?? product.review_count ?? 0;
+  const averageRating = reviewStats?.averageRating ?? product.average_rating ?? 0;
   // Collect images
   const images =
     product.image_urls && product.image_urls.length > 0
@@ -225,11 +244,11 @@ export default function ProductDetail() {
   };
 
   const whatsappInquiryUrl = `https://wa.me/${WHATSAPP_STORE_NUMBER}?text=${encodeURIComponent(
-    `Hello Sereniquee! I'm interested in the "${product.name}" (₹${formatPrice(product.price)}). Could you tell me more about its fragrance and availability?`
+    `Hello Sereniquee! I'm interested in the "${product.name}" (₹${formatPrice(unitPrice)}). Could you tell me more about its fragrance and availability?`
   )}`;
 
   return (
-    <div className="container-luxury py-6 md:py-12 animate-fade-in">
+    <div className="container-luxury px-4 py-5 sm:px-6 md:py-12 motion-safe:animate-fade-in">
       <SeoHelmet
         title={product.seo_title || `${product.name} - Handcrafted Luxury Candle | Sereniquee`}
         description={
@@ -299,6 +318,7 @@ export default function ProductDetail() {
                   className="block h-full w-full cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 >
                   <StorageImage
+                    key={images[selectedImageIndex]}
                     src={images[selectedImageIndex]}
                     widths={[480, 720, 960, 1200]}
                     defaultWidth={960}
@@ -309,7 +329,7 @@ export default function ProductDetail() {
                     loading="eager"
                     fetchPriority="high"
                     decoding="async"
-                    className="w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.04]"
+                    className="h-full w-full object-cover motion-safe:animate-in motion-safe:fade-in-70 motion-safe:duration-200"
                   />
 
                   {/* Tap to Enlarge Badge */}
@@ -324,7 +344,7 @@ export default function ProductDetail() {
 
                 {/* Top Badges */}
                 <div className="absolute top-4 left-4 flex flex-wrap items-center gap-2 pointer-events-none">
-                  {product.stock_quantity === 0 ? (
+                  {stock === 0 ? (
                     <span className="rounded-full bg-destructive/90 text-destructive-foreground px-3 py-1 text-[11px] font-semibold tracking-wider uppercase shadow-sm">
                       Sold Out
                     </span>
@@ -458,24 +478,22 @@ export default function ProductDetail() {
                 onClick={scrollToReviews}
                 className="inline-flex items-center gap-1.5 text-amber-600 hover:text-amber-700 transition-colors group cursor-pointer"
               >
-                <div className="flex items-center">
+                {reviewCount > 0 && <div className="flex items-center" aria-hidden="true">
                   {Array.from({ length: 5 }).map((_, i) => (
                     <Star
                       key={i}
                       className={cn(
                         'h-4 w-4',
-                        i < Math.round(reviewStats?.averageRating || 5)
+                        i < Math.round(averageRating)
                           ? 'fill-amber-400 text-amber-400'
                           : 'fill-muted text-muted'
                       )}
                     />
                   ))}
-                </div>
-                <span className="font-semibold text-foreground">
-                  {reviewStats?.averageRating ? reviewStats.averageRating.toFixed(1) : '5.0'}
-                </span>
+                </div>}
+                {reviewCount > 0 && <span className="font-semibold text-foreground">{averageRating.toFixed(1)}</span>}
                 <span className="text-muted-foreground group-hover:underline">
-                  ({reviewStats?.totalReviews || 12} reviews)
+                  {reviewCount === 0 ? 'No reviews yet' : `(${reviewCount} ${reviewCount === 1 ? 'review' : 'reviews'})`}
                 </span>
               </button>
 
@@ -485,62 +503,63 @@ export default function ProductDetail() {
           </div>
 
           {/* Price & Taxes */}
-          <div className="p-4 rounded-2xl bg-[#fdfaf5] border border-[#eadfd1]/80">
+          <div id="product-price" className="rounded-2xl border border-border bg-card p-4" aria-live="polite">
             <div className="flex items-baseline gap-3">
               <span className="font-serif text-3xl sm:text-4xl font-semibold text-[#2c221e]">
-                ₹{formatPrice(product.price)}
+                ₹{formatPrice(unitPrice)}
               </span>
               <span className="text-xs text-muted-foreground font-medium">
-                Inclusive of all taxes
+                GST added at checkout
               </span>
             </div>
             <p className="text-xs text-[#8c6239] mt-1.5 flex items-center gap-1.5">
               <Sparkles className="h-3.5 w-3.5 shrink-0" />
-              Free safe-packaging & priority courier dispatch across India
+              Courier shipping: {COURIER_QUOTE_LABEL.toLowerCase()}
             </p>
           </div>
 
-          {/* Short Description */}
-          {product.description && (
-            <p className="text-muted-foreground leading-relaxed text-sm sm:text-base font-light">
-              {product.description}
-            </p>
+          {variants.length > 0 && (
+            <fieldset className="space-y-2" aria-describedby="product-price">
+              <legend className="text-sm font-semibold">Choose an option</legend>
+              <div className="flex flex-wrap gap-2">
+                {variants.map(variant => (
+                  <label key={variant.id} className="cursor-pointer">
+                    <input
+                      type="radio"
+                      name="product-option"
+                      className="peer sr-only"
+                      checked={selectedVariant?.id === variant.id}
+                      onChange={() => {
+                        setSelectedVariantId(variant.id);
+                        setQuantity(1);
+                        setIsAddedRecently(false);
+                      }}
+                    />
+                    <span className="inline-flex min-h-11 items-center gap-2 rounded-xl border px-3 text-sm peer-checked:border-primary peer-checked:bg-secondary peer-focus-visible:ring-2 peer-focus-visible:ring-ring">
+                      {variant.name}
+                      {variant.stock_quantity === 0 && <span className="text-xs text-muted-foreground">Sold out</span>}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
           )}
 
-          {/* Olfactory & Material Profile Cards */}
-          <div className="space-y-2.5">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Sensory & Craft Profile
-            </h3>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-              {sensoryHighlights.map(({ label, value, icon: Icon }) => (
-                <div
-                  key={label}
-                  className="rounded-2xl border border-[#eadfd1]/70 bg-[#fbf9f6] p-3 text-left transition-all duration-300 hover:border-[#8c6239]/40 hover:shadow-sm"
-                >
-                  <Icon className="h-4 w-4 text-[#8c6239] mb-1.5" />
-                  <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80">
-                    {label}
-                  </p>
-                  <p className="text-xs font-medium text-foreground mt-0.5 line-clamp-2">
-                    {value}
-                  </p>
-                </div>
-              ))}
-            </div>
-          </div>
-
           {/* Stock Indicator */}
-          <div>
-            {product.stock_quantity > 5 ? (
+          <div aria-live="polite">
+            {variantsQuery.isPending ? (
+              <p className="text-sm text-muted-foreground">Checking availability…</p>
+            ) : variantsQuery.isError ? (
+              <Button variant="outline" size="sm" onClick={() => void variantsQuery.refetch()}>Retry loading options</Button>
+            ) : stock > 5 ? (
               <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-medium">
-                <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                <span className="h-2 w-2 rounded-full bg-emerald-500" />
                 <span>In Stock • Ready to dispatch in 24–48 hours</span>
               </div>
-            ) : product.stock_quantity > 0 ? (
+            ) : stock > 0 ? (
               <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-xs font-medium">
-                <span className="h-2 w-2 rounded-full bg-amber-500 animate-pulse" />
-                <span>Only {product.stock_quantity} left in stock — order soon</span>
+                <span className="h-2 w-2 rounded-full bg-amber-500" />
+                <span>Only {stock} left in stock — order soon</span>
               </div>
             ) : (
               <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-rose-50 text-rose-800 border border-rose-200 text-xs font-medium">
@@ -550,31 +569,31 @@ export default function ProductDetail() {
           </div>
 
           {/* Purchase Actions (Quantity + Add to Cart) */}
-          <div ref={mainCtaRef} className="space-y-3 pt-2">
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+          <div className="space-y-3">
+            <div ref={mainCtaRef} className="flex items-stretch gap-2 sm:gap-3">
               {/* Quantity Selector */}
-              <div className="flex items-center justify-between sm:justify-center border border-[#eadfd1] rounded-full bg-white px-2 py-1 shadow-sm shrink-0">
+              <div className="flex shrink-0 items-center rounded-full border border-border bg-card px-0.5">
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon"
                   className="h-10 w-10 rounded-full hover:bg-secondary text-foreground"
-                  onClick={() => setQuantity(Math.max(1, quantity - 1))}
-                  disabled={quantity <= 1 || product.stock_quantity === 0}
+                  onClick={() => setQuantity(purchaseQuantity - 1)}
+                  disabled={purchaseQuantity <= 1 || !canPurchase}
                   aria-label="Decrease quantity"
                 >
                   <Minus className="h-4 w-4" />
                 </Button>
-                <span className="w-12 text-center font-medium text-sm">
-                  {quantity}
+                <span className="min-w-6 text-center text-sm font-medium sm:w-10">
+                  {purchaseQuantity}
                 </span>
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon"
                   className="h-10 w-10 rounded-full hover:bg-secondary text-foreground"
-                  onClick={() => setQuantity(quantity + 1)}
-                  disabled={product.stock_quantity === 0 || quantity >= product.stock_quantity}
+                  onClick={() => setQuantity(purchaseQuantity + 1)}
+                  disabled={!canPurchase || purchaseQuantity >= stock}
                   aria-label="Increase quantity"
                 >
                   <Plus className="h-4 w-4" />
@@ -585,9 +604,9 @@ export default function ProductDetail() {
               <Button
                 type="button"
                 onClick={handleAddToCart}
-                disabled={product.stock_quantity === 0}
+                disabled={!canPurchase}
                 className={cn(
-                  'flex-1 h-12 sm:h-13 rounded-full text-sm sm:text-base font-medium transition-all duration-300 shadow-md',
+                  'h-12 min-w-0 flex-1 rounded-full px-2 text-sm font-medium shadow-md transition-colors sm:px-4 sm:text-base',
                   isAddedRecently
                     ? 'bg-emerald-700 text-white'
                     : 'bg-[#2c221e] text-white hover:bg-[#3d302a] active:scale-[0.98]'
@@ -597,11 +616,11 @@ export default function ProductDetail() {
                   <span className="inline-flex items-center gap-2">
                     <Check className="h-5 w-5" /> Added to Bag
                   </span>
-                ) : product.stock_quantity === 0 ? (
-                  'Currently Out of Stock'
+                ) : !canPurchase ? (
+                  variantsQuery.isPending ? 'Checking stock…' : variantsQuery.isError ? 'Options unavailable' : 'Sold out'
                 ) : (
-                  <span className="inline-flex items-center gap-2">
-                    <ShoppingBag className="h-4 w-4" /> Add to Cart • ₹{formatPrice(product.price * quantity)}
+                  <span className="inline-flex items-center gap-1.5">
+                    <ShoppingBag className="hidden h-4 w-4 sm:block" aria-hidden="true" /> Add to bag · ₹{formatPrice(unitPrice * purchaseQuantity)}
                   </span>
                 )}
               </Button>
@@ -631,6 +650,36 @@ export default function ProductDetail() {
                   size="sm"
                 />
               </div>
+            </div>
+          </div>
+
+          {/* Short Description */}
+          {product.description && (
+            <p className="text-muted-foreground leading-relaxed text-sm sm:text-base font-light">
+              {product.description}
+            </p>
+          )}
+
+          {/* Olfactory & Material Profile Cards */}
+          <div className="space-y-2.5">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              Sensory & Craft Profile
+            </h3>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              {sensoryHighlights.map(({ label, value, icon: Icon }) => (
+                <div
+                  key={label}
+                  className="rounded-2xl border border-[#eadfd1]/70 bg-[#fbf9f6] p-3 text-left transition-all duration-300 hover:border-[#8c6239]/40 hover:shadow-sm"
+                >
+                  <Icon className="h-4 w-4 text-[#8c6239] mb-1.5" />
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80">
+                    {label}
+                  </p>
+                  <p className="text-xs font-medium text-foreground mt-0.5 line-clamp-2">
+                    {value}
+                  </p>
+                </div>
+              ))}
             </div>
           </div>
 
@@ -953,8 +1002,8 @@ export default function ProductDetail() {
         images={images}
         initialIndex={selectedImageIndex}
         title={product.name}
-        price={product.price}
-        inStock={product.stock_quantity > 0}
+        price={unitPrice}
+        inStock={canPurchase}
         onAddToCart={handleAddToCart}
       />
 
@@ -962,10 +1011,12 @@ export default function ProductDetail() {
           MOBILE STICKY ACTION BAR
           ========================================= */}
       <aside
-        aria-label="Quick Add to Bag"
+        aria-label="Quick add to bag"
+        aria-hidden={!showStickyBar || !canPurchase}
         className={cn(
-          'fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#eadfd1] p-3 px-4 transition-transform duration-300 md:hidden shadow-[0_-4px_20px_rgba(0,0,0,0.08)]',
-          showStickyBar ? 'translate-y-0' : 'translate-y-full pointer-events-none'
+          'fixed inset-x-0 z-40 border-t border-border bg-background/95 px-4 pt-3 shadow-lg backdrop-blur-md motion-safe:transition-transform motion-safe:duration-200 md:hidden',
+          storeBasePath ? 'bottom-[calc(63px+env(safe-area-inset-bottom))] pb-3' : 'bottom-0 pb-[calc(0.75rem+env(safe-area-inset-bottom))]',
+          showStickyBar && canPurchase ? 'translate-y-0' : 'invisible translate-y-full pointer-events-none'
         )}
       >
         <div className="flex items-center justify-between gap-3 max-w-lg mx-auto">
@@ -986,18 +1037,18 @@ export default function ProductDetail() {
             )}
             <div className="truncate">
               <p className="text-xs font-medium text-foreground truncate">{product.name}</p>
-              <p className="font-serif text-sm font-semibold text-primary">₹{formatPrice(product.price)}</p>
+              <p className="truncate text-xs text-muted-foreground">{selectedVariant ? `${selectedVariant.name} · ` : ''}₹{formatPrice(unitPrice * purchaseQuantity)}</p>
             </div>
           </div>
 
           <Button
             type="button"
             onClick={handleAddToCart}
-            disabled={product.stock_quantity === 0}
+            disabled={!canPurchase}
             size="sm"
             className="rounded-full px-5 h-10 bg-[#2c221e] text-white hover:bg-[#3d302a] font-medium shrink-0"
           >
-            {product.stock_quantity === 0 ? 'Sold Out' : 'Add to Bag'}
+            {isAddedRecently ? 'Added to bag' : 'Add to bag'}
           </Button>
         </div>
       </aside>

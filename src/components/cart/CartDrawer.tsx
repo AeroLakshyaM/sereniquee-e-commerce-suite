@@ -1,16 +1,17 @@
-import { X, Minus, Plus, ShoppingBag, ArrowRight, ShieldCheck, Sparkles, Flame, Gift, Truck } from 'lucide-react';
+import { X, Minus, Plus, ShoppingBag, ArrowRight, ShieldCheck, Sparkles, Flame, Gift } from 'lucide-react';
 import { useCart } from '@/contexts/CartContext';
 import { useStorefrontPath } from '@/contexts/StorefrontContext';
 import { Button } from '@/components/ui/button';
 import { useNavigate, Link } from 'react-router-dom';
-import { cn } from '@/lib/utils';
+import { calculateCheckoutAmounts, COURIER_QUOTE_LABEL } from '@/lib/checkout';
 import { StorageImage } from '@/components/ui/storage-image';
-
-const FREE_SHIPPING_THRESHOLD = 1499;
 
 export function CartDrawer() {
   const navigate = useNavigate();
   const checkoutPath = useStorefrontPath('/checkout');
+  const cartPath = useStorefrontPath('/cart');
+  const shopPath = useStorefrontPath('/shop');
+  const giftBoxPath = useStorefrontPath('/gift-box');
   const { items, isCartOpen, setIsCartOpen, removeItem, updateQuantity, totalPrice, totalItems } = useCart();
 
   if (!isCartOpen) return null;
@@ -20,21 +21,20 @@ export function CartDrawer() {
     navigate(checkoutPath);
   };
 
-  const amountNeededForFreeShipping = Math.max(0, FREE_SHIPPING_THRESHOLD - totalPrice);
-  const freeShippingProgress = Math.min(100, (totalPrice / FREE_SHIPPING_THRESHOLD) * 100);
+  const { gstAmount, productsTotal } = calculateCheckoutAmounts(totalPrice);
 
   return (
     <>
       {/* Dimmed Backdrop */}
       <div
-        className="fixed inset-0 bg-stone-950/60 backdrop-blur-xs z-50 animate-in fade-in duration-300"
+        className="fixed inset-0 bg-stone-950/60 backdrop-blur-xs z-[80] motion-safe:animate-in motion-safe:fade-in motion-safe:duration-200"
         onClick={() => setIsCartOpen(false)}
         aria-hidden="true"
       />
 
       {/* Slide-out Drawer */}
       <div
-        className="fixed top-0 right-0 h-full w-full max-w-md bg-background z-50 shadow-2xl animate-in slide-in-from-right duration-300 flex flex-col border-l border-border"
+        className="fixed top-0 right-0 h-full w-full max-w-md bg-background z-[81] shadow-2xl motion-safe:animate-in motion-safe:slide-in-from-right motion-safe:duration-300 flex flex-col border-l border-border"
         role="dialog"
         aria-label="Shopping bag"
       >
@@ -57,34 +57,6 @@ export function CartDrawer() {
           </Button>
         </div>
 
-        {/* Free Shipping Progress Meter */}
-        <div className="bg-amber-50/70 dark:bg-amber-950/30 border-b border-amber-200/50 px-6 py-3">
-          <div className="flex items-center gap-2 text-xs font-medium text-amber-900 dark:text-amber-200 mb-1.5">
-            <Truck className="h-3.5 w-3.5 text-amber-700 dark:text-amber-400 shrink-0" />
-            {amountNeededForFreeShipping > 0 ? (
-              <span>
-                Add <span className="font-bold">₹{amountNeededForFreeShipping.toFixed(0)}</span> more for <span className="font-semibold">Free Express Shipping</span>
-              </span>
-            ) : (
-              <span className="text-emerald-700 dark:text-emerald-400 font-semibold flex items-center gap-1">
-                <Sparkles className="h-3.5 w-3.5" />
-                You&apos;ve unlocked Free Express Shipping!
-              </span>
-            )}
-          </div>
-          <div className="h-1.5 w-full bg-amber-200/70 dark:bg-amber-900/60 rounded-full overflow-hidden">
-            <div
-              className={cn(
-                'h-full transition-all duration-500 ease-out rounded-full',
-                amountNeededForFreeShipping === 0
-                  ? 'bg-emerald-600'
-                  : 'bg-gradient-to-r from-amber-600 to-amber-500'
-              )}
-              style={{ width: `${freeShippingProgress}%` }}
-            />
-          </div>
-        </div>
-
         {/* Cart Line Items */}
         <div className="flex-1 overflow-y-auto px-6 py-4 divide-y divide-border/60">
           {items.length === 0 ? (
@@ -101,7 +73,7 @@ export function CartDrawer() {
                   className="w-full bg-primary text-primary-foreground hover:bg-primary/90 rounded-full py-5 text-sm"
                   onClick={() => {
                     setIsCartOpen(false);
-                    navigate('/shop');
+                    navigate(shopPath);
                   }}
                 >
                   Explore Collection
@@ -111,7 +83,7 @@ export function CartDrawer() {
                   className="w-full border-amber-300 text-amber-900 hover:bg-amber-50 rounded-full py-5 text-sm"
                   onClick={() => {
                     setIsCartOpen(false);
-                    navigate('/gift-box');
+                    navigate(giftBoxPath);
                   }}
                 >
                   <Gift className="h-4 w-4 mr-1.5 text-amber-700" />
@@ -247,16 +219,9 @@ export function CartDrawer() {
                   ₹{totalPrice.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
                 </span>
               </div>
-              <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>Shipping</span>
-                <span>
-                  {totalPrice >= FREE_SHIPPING_THRESHOLD ? (
-                    <span className="text-emerald-600 font-medium">Free</span>
-                  ) : (
-                    'Calculated at checkout'
-                  )}
-                </span>
-              </div>
+              <div className="flex justify-between text-sm"><span className="text-muted-foreground">GST (5%)</span><span>₹{gstAmount.toFixed(2)}</span></div>
+              <div className="flex justify-between text-sm"><span className="text-muted-foreground">Courier shipping</span><span>{COURIER_QUOTE_LABEL}</span></div>
+              <div className="flex justify-between border-t border-border pt-2 text-sm font-semibold"><span>Estimated product total</span><span>₹{productsTotal.toFixed(2)}</span></div>
             </div>
 
             {/* Checkout Action Button */}
@@ -266,7 +231,6 @@ export function CartDrawer() {
             >
               <span>Proceed to Checkout</span>
               <span className="flex items-center gap-1.5 font-semibold">
-                ₹{totalPrice.toLocaleString('en-IN')}
                 <ArrowRight className="h-4 w-4 group-hover:translate-x-1 transition-transform" />
               </span>
             </Button>
@@ -274,7 +238,7 @@ export function CartDrawer() {
             {/* View Full Cart Link */}
             <div className="text-center">
               <Link
-                to="/cart"
+                to={cartPath}
                 onClick={() => setIsCartOpen(false)}
                 className="text-xs text-muted-foreground hover:text-foreground underline underline-offset-4 transition-colors"
               >

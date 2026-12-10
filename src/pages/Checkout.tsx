@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCart } from '@/contexts/CartContext';
 import { useCreateOrder } from '@/hooks/useOrders';
-import { mapCartToCheckoutItems } from '@/lib/checkout';
+import { calculateCheckoutAmounts, COURIER_QUOTE_LABEL, COURIER_QUOTE_NOTE, mapCartToCheckoutItems } from '@/lib/checkout';
 import { useProfile, useUpdateProfile } from '@/hooks/useProfile';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -13,8 +13,7 @@ import { useToast } from '@/hooks/use-toast';
 import { SeoHelmet } from '@/components/layout/SeoHelmet';
 import { BrandLoader } from '@/components/layout/BrandLoader';
 import { reportClientError } from '@/lib/errorReporting';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Tag, UserCircle, ShoppingBag } from 'lucide-react';
+import { Tag } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -42,6 +41,7 @@ export default function Checkout() {
   const homePath = useStorefrontPath('/');
   const shopPath = useStorefrontPath('/shop');
   const checkoutPath = useStorefrontPath('/checkout');
+  const faqPath = useStorefrontPath('/faq');
   const authPath = '/auth';
   const [searchParams] = useSearchParams();
   const { user, loading: authLoading } = useAuth();
@@ -50,7 +50,6 @@ export default function Checkout() {
   const updateProfile = useUpdateProfile();
   const createOrder = useCreateOrder();
   const { toast } = useToast();
-  const [checkoutMode, setCheckoutMode] = useState<'guest' | 'user'>('guest');
   const [couponCode, setCouponCode] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState<{ id: string; code: string; type: 'percentage' | 'fixed'; value: number } | null>(null);
   const [couponError, setCouponError] = useState('');
@@ -86,16 +85,12 @@ export default function Checkout() {
     try { sessionStorage.removeItem(checkoutKeyStorage.current); } catch { /* Session storage may be unavailable. */ }
     checkoutKeyStorage.current = null;
   };
-  // Courier shipping is quoted after the product order is placed.
-  const shippingAmount = 0;
   const discountAmount = appliedCoupon
     ? appliedCoupon.type === 'percentage'
       ? Math.min(totalPrice, totalPrice * appliedCoupon.value / 100)
       : Math.min(totalPrice, appliedCoupon.value)
     : 0;
-  const discountedSubtotal = Math.max(0, totalPrice - discountAmount);
-  const gstAmount = discountedSubtotal * 0.05;
-  const grandTotal = discountedSubtotal + shippingAmount + gstAmount;
+  const { gstAmount, productsTotal: grandTotal } = calculateCheckoutAmounts(totalPrice, discountAmount);
 
   const applyCoupon = async () => {
     const code = couponCode.trim().toUpperCase();
@@ -121,12 +116,6 @@ export default function Checkout() {
       setIsApplyingCoupon(false);
     }
   };
-
-  useEffect(() => {
-    if (user) {
-      setCheckoutMode('user');
-    }
-  }, [user]);
 
   useEffect(() => {
     if (profile) {
@@ -539,271 +528,238 @@ export default function Checkout() {
       />
       <h1 className="font-serif text-3xl md:text-4xl text-center mb-8">Checkout</h1>
 
-      {!user && !authLoading && (
-        <div className="max-w-md mx-auto mb-8">
-          <Tabs value={checkoutMode} onValueChange={(v) => setCheckoutMode(v as 'guest' | 'user')} className="w-full">
-            <TabsList className="grid w-full grid-cols-2">
-              <TabsTrigger value="guest" className="flex items-center gap-2">
-                <ShoppingBag className="h-4 w-4" />
-                Guest Checkout
-              </TabsTrigger>
-              <TabsTrigger value="user" className="flex items-center gap-2">
-                <UserCircle className="h-4 w-4" />
-                Sign In
-              </TabsTrigger>
-            </TabsList>
-            <TabsContent value="user" className="mt-6 text-center space-y-4">
-              <p className="text-muted-foreground">
-                Sign in to track your order and enjoy faster checkout.
-              </p>
-              <Link to={authPath} state={{ from: checkoutPath }}>
-                <Button className="w-full">
-                  Sign In or Create Account
-                </Button>
-              </Link>
-              <Button
-                variant="ghost"
-                onClick={() => setCheckoutMode('guest')}
-                className="w-full"
-              >
-                Continue as Guest
-              </Button>
-            </TabsContent>
-          </Tabs>
-        </div>
+      {!user && (
+        <p className="mb-7 text-center text-sm text-muted-foreground">
+          Already have an account? <Link to={authPath} state={{ from: checkoutPath }} className="font-medium text-foreground underline underline-offset-4">Sign in</Link>
+        </p>
       )}
 
-      {(checkoutMode === 'guest' || user) && (
-        <div className="grid lg:grid-cols-2 gap-12">
-          <div>
-            <div className="flex items-center justify-between mb-6">
-              <h2 className="font-serif text-xl">Shipping Information</h2>
-              {checkoutMode === 'guest' && !user && (
-                <span className="text-sm text-muted-foreground bg-muted px-3 py-1 rounded-full">
-                  Guest Checkout
-                </span>
+      <div className="grid gap-8 lg:grid-cols-2 lg:gap-12">
+        <div className="min-w-0">
+          <form onSubmit={handleSubmit} aria-busy={isPlacingOrder}>
+            <fieldset disabled={isPlacingOrder} className="space-y-6">
+              <h2 className="font-serif text-xl">Contact details</h2>
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label htmlFor="fullName">Full Name</Label>
+                  <Input
+                    id="fullName"
+                    name="fullName"
+                    autoComplete="name"
+                    value={formData.fullName}
+                    onChange={handleChange}
+                    required
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="email">Email</Label>
+                  <Input
+                    id="email"
+                    name="email"
+                    type="email"
+                    autoComplete="email"
+                    value={user?.email || formData.email}
+                    onChange={handleChange}
+                    required
+                    readOnly={!!user?.email}
+                    placeholder={user ? user.email || '' : 'your.email@example.com'}
+                  />
+                  {!user && (
+                    <p className="text-xs text-muted-foreground">
+                      Order confirmation will be sent to this email
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="phone">Phone</Label>
+                <Input
+                  id="phone"
+                  name="phone"
+                  type="tel"
+                  autoComplete="tel"
+                  value={formData.phone}
+                  onChange={handleChange}
+                  required
+                />
+              </div>
+
+              <div className="space-y-2">
+                <h2 className="border-t border-border pt-5 font-serif text-xl">Delivery address</h2>
+                <Label htmlFor="address">Street address</Label>
+                <Textarea
+                  id="address"
+                  name="address"
+                  autoComplete="street-address"
+                  value={formData.address}
+                  onChange={handleChange}
+                  required
+                  rows={3}
+                />
+              </div>
+
+              <div className="grid sm:grid-cols-3 gap-4">
+                <div className="space-y-2">
+                  <Label htmlFor="city">City</Label>
+                  <Input
+                    id="city"
+                    name="city"
+                    autoComplete="address-level2"
+                    value={formData.city}
+                    onChange={handleChange}
+                    required
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="postalCode">Postal Code</Label>
+                  <Input
+                    id="postalCode"
+                    name="postalCode"
+                    autoComplete="postal-code"
+                    value={formData.postalCode}
+                    onChange={handleChange}
+                    required
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="country">Country</Label>
+                  <Input
+                    id="country"
+                    name="country"
+                    autoComplete="country-name"
+                    value={formData.country}
+                    onChange={handleChange}
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="specialRequirements" className="flex items-center gap-2">
+                  <span>Special Requirements (Optional)</span>
+                  <span className="text-xs text-muted-foreground font-normal">- Gift wrapping, custom message, etc.</span>
+                </Label>
+                <Textarea
+                  id="specialRequirements"
+                  name="specialRequirements"
+                  value={formData.specialRequirements}
+                  onChange={handleChange}
+                  placeholder="Any special instructions for your order? E.g., gift wrapping, custom message, delivery instructions, personalization requests, etc."
+                  rows={4}
+                  className="resize-none border-2 focus:border-primary transition-colors"
+                />
+                <p className="text-xs text-muted-foreground flex items-start gap-1">
+                  <span className="text-primary mt-0.5"></span>
+                  <span>
+                    Let us know if you have any special requests for this order. We'll do our best to accommodate your needs!
+                  </span>
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                <h2 className="border-t border-border pt-5 font-serif text-xl">Payment method</h2>
+                <p className="text-sm text-muted-foreground">{COURIER_QUOTE_NOTE}</p>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <button type="button" aria-pressed={paymentMethod === 'upi'} onClick={() => setPaymentMethod('upi')} className={`rounded-lg border p-4 text-left transition-colors ${paymentMethod === 'upi' ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-border hover:border-primary/50'}`}>
+                    <span className="flex items-center gap-2 font-medium"><Banknote className="h-4 w-4" /> UPI payment</span>
+                    <span className="mt-1 block text-xs text-muted-foreground">Pay for products by QR or UPI ID. Shipping is quoted separately after your order.</span>
+                  </button>
+                  <button type="button" aria-pressed={paymentMethod === 'cod'} onClick={() => setPaymentMethod('cod')} className={`rounded-lg border p-4 text-left transition-colors ${paymentMethod === 'cod' ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-border hover:border-primary/50'}`}>
+                    <span className="flex items-center gap-2 font-medium"><Truck className="h-4 w-4" /> Cash on delivery</span>
+                    <span className="mt-1 block text-xs text-muted-foreground">Product amount is due on delivery; shipping is quoted and paid separately before dispatch.</span>
+                  </button>
+                </div>
+              </div>
+
+              {checkoutError && (
+                <Alert variant="destructive">
+                  <AlertTitle>Checkout needs attention</AlertTitle>
+                  <AlertDescription>{checkoutError}</AlertDescription>
+                </Alert>
               )}
-            </div>
-            <form onSubmit={handleSubmit} aria-busy={isPlacingOrder}>
-              <fieldset disabled={isPlacingOrder} className="space-y-6">
-                <div className="grid sm:grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="fullName">Full Name</Label>
-                    <Input
-                      id="fullName"
-                      name="fullName"
-                      autoComplete="name"
-                      value={formData.fullName}
-                      onChange={handleChange}
-                      required
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="email">Email</Label>
-                    <Input
-                      id="email"
-                      name="email"
-                      type="email"
-                      autoComplete="email"
-                      value={user?.email || formData.email}
-                      onChange={handleChange}
-                      required
-                      readOnly={!!user?.email}
-                      placeholder={user ? user.email || '' : 'your.email@example.com'}
-                    />
-                    {checkoutMode === 'guest' && !user && (
-                      <p className="text-xs text-muted-foreground">
-                        Order confirmation will be sent to this email
-                      </p>
+              <Button
+                type="submit"
+                disabled={isPlacingOrder || isApplyingCoupon || (paymentMethod === 'upi' && (!UPI_ID || !UPI_QR_IMAGE_URL))}
+                className="w-full bg-primary text-primary-foreground py-6 hover:bg-primary/90 active:scale-[0.98] transition-all"
+              >
+                {isPlacingOrder ? (
+                  <><LoaderCircle className="mr-2 h-4 w-4 motion-safe:animate-spin" aria-hidden="true" /> Confirming your order…</>
+                ) : paymentMethod === 'cod' ? `Place order with COD · ₹${grandTotal.toFixed(2)}` : !UPI_ID || !UPI_QR_IMAGE_URL ? 'UPI payment setup required' : `Continue to UPI payment · ₹${grandTotal.toFixed(2)}`}
+              </Button>
+              {paymentMethod === 'upi' && (!UPI_ID || !UPI_QR_IMAGE_URL) && <p className="text-xs text-muted-foreground">UPI checkout will be available after the store payment ID and QR code are configured.</p>}
+            </fieldset>
+          </form>
+        </div>
+
+        <div>
+          <h2 className="font-serif text-xl mb-6">Order Summary</h2>
+          <div className="bg-card p-6 shadow-soft">
+            <div className="space-y-4 mb-6">
+              {items.map((item) => (
+                <div key={`${item.product.id}:${item.variant?.id ?? 'base'}`} className="flex gap-4">
+                  <div className="w-16 h-20 bg-secondary flex-shrink-0 overflow-hidden">
+                    {(item.variant?.image_url || item.product.image_url) ? (
+                      <img
+                        src={item.variant?.image_url || item.product.image_url || ''}
+                        alt={`${item.product.name}${item.variant ? ` — ${item.variant.name}` : ''}`}
+                        loading="lazy"
+                        decoding="async"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-muted-foreground text-xs">
+                        No image
+                      </div>
                     )}
                   </div>
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="phone">Phone</Label>
-                  <Input
-                    id="phone"
-                    name="phone"
-                    type="tel"
-                    autoComplete="tel"
-                    value={formData.phone}
-                    onChange={handleChange}
-                    required
-                  />
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="address">Address</Label>
-                  <Textarea
-                    id="address"
-                    name="address"
-                    autoComplete="street-address"
-                    value={formData.address}
-                    onChange={handleChange}
-                    required
-                    rows={3}
-                  />
-                </div>
-
-                <div className="grid sm:grid-cols-3 gap-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="city">City</Label>
-                    <Input
-                      id="city"
-                      name="city"
-                      autoComplete="address-level2"
-                      value={formData.city}
-                      onChange={handleChange}
-                      required
-                    />
+                  <div className="flex-1">
+                    <h3 className="font-serif text-sm">{item.product.name}</h3>
+                    {item.variant && <p className="text-xs text-muted-foreground">{item.variant.name}</p>}
+                    <p className="text-muted-foreground text-sm">Qty: {item.quantity}</p>
                   </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="postalCode">Postal Code</Label>
-                    <Input
-                      id="postalCode"
-                      name="postalCode"
-                      autoComplete="postal-code"
-                      value={formData.postalCode}
-                      onChange={handleChange}
-                      required
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="country">Country</Label>
-                    <Input
-                      id="country"
-                      name="country"
-                      autoComplete="country-name"
-                      value={formData.country}
-                      onChange={handleChange}
-                      required
-                    />
-                  </div>
+                  <p className="text-sm">₹{((item.variant?.price ?? item.product.price) * item.quantity).toFixed(2)}</p>
                 </div>
+              ))}
+            </div>
 
-                <div className="space-y-2">
-                  <Label htmlFor="specialRequirements" className="flex items-center gap-2">
-                    <span>Special Requirements (Optional)</span>
-                    <span className="text-xs text-muted-foreground font-normal">- Gift wrapping, custom message, etc.</span>
-                  </Label>
-                  <Textarea
-                    id="specialRequirements"
-                    name="specialRequirements"
-                    value={formData.specialRequirements}
-                    onChange={handleChange}
-                    placeholder="Any special instructions for your order? E.g., gift wrapping, custom message, delivery instructions, personalization requests, etc."
-                    rows={4}
-                    className="resize-none border-2 focus:border-primary transition-colors"
-                  />
-                  <p className="text-xs text-muted-foreground flex items-start gap-1">
-                    <span className="text-primary mt-0.5"></span>
-                    <span>
-                      Let us know if you have any special requests for this order. We'll do our best to accommodate your needs!
-                    </span>
-                  </p>
+            <div className="border-t border-border pt-4 space-y-2">
+              <div className="mb-4 space-y-2">
+                <Label htmlFor="coupon-code">Coupon code</Label>
+                <div className="flex gap-2">
+                  <Input id="coupon-code" value={couponCode} onChange={event => setCouponCode(event.target.value)} placeholder="Enter coupon code" disabled={isPlacingOrder || !!appliedCoupon} />
+                  <Button type="button" variant="outline" onClick={() => void applyCoupon()} disabled={isPlacingOrder || isApplyingCoupon || !!appliedCoupon}>
+                    <Tag className="mr-2 h-4 w-4" />{isApplyingCoupon ? 'Applying...' : appliedCoupon ? 'Applied' : 'Apply'}
+                  </Button>
                 </div>
-
-                <div className="space-y-3">
-                  <Label>Payment method</Label>
-                  <p className="text-sm text-muted-foreground">The amount below covers products and tax only. We will email a courier-based shipping quote after you place the order. Shipping must be approved and paid separately before dispatch.</p>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <button type="button" aria-pressed={paymentMethod === 'upi'} onClick={() => setPaymentMethod('upi')} className={`rounded-lg border p-4 text-left transition-colors ${paymentMethod === 'upi' ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-border hover:border-primary/50'}`}>
-                      <span className="flex items-center gap-2 font-medium"><Banknote className="h-4 w-4" /> UPI payment</span>
-                      <span className="mt-1 block text-xs text-muted-foreground">Pay for products by QR or UPI ID. Shipping is quoted separately after your order.</span>
-                    </button>
-                    <button type="button" aria-pressed={paymentMethod === 'cod'} onClick={() => setPaymentMethod('cod')} className={`rounded-lg border p-4 text-left transition-colors ${paymentMethod === 'cod' ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-border hover:border-primary/50'}`}>
-                      <span className="flex items-center gap-2 font-medium"><Truck className="h-4 w-4" /> Cash on delivery</span>
-                      <span className="mt-1 block text-xs text-muted-foreground">Product amount is due on delivery; shipping is quoted and paid separately before dispatch.</span>
-                    </button>
-                  </div>
-                </div>
-
-                {checkoutError && (
-                  <Alert variant="destructive">
-                    <AlertTitle>Checkout needs attention</AlertTitle>
-                    <AlertDescription>{checkoutError}</AlertDescription>
-                  </Alert>
-                )}
-                <Button
-                  type="submit"
-                  disabled={isPlacingOrder || isApplyingCoupon || (paymentMethod === 'upi' && (!UPI_ID || !UPI_QR_IMAGE_URL))}
-                  className="w-full bg-primary text-primary-foreground py-6 hover:bg-primary/90 active:scale-[0.98] transition-all"
-                >
-                  {isPlacingOrder ? (
-                    <><LoaderCircle className="mr-2 h-4 w-4 motion-safe:animate-spin" aria-hidden="true" /> Confirming your order…</>
-                  ) : paymentMethod === 'cod' ? `Place order with COD · ₹${grandTotal.toFixed(2)}` : !UPI_ID || !UPI_QR_IMAGE_URL ? 'UPI payment setup required' : `Continue to UPI payment · ₹${grandTotal.toFixed(2)}`}
-                </Button>
-                {paymentMethod === 'upi' && (!UPI_ID || !UPI_QR_IMAGE_URL) && <p className="text-xs text-muted-foreground">UPI checkout will be available after the store payment ID and QR code are configured.</p>}
-              </fieldset>
-            </form>
-          </div>
-
-          <div>
-            <h2 className="font-serif text-xl mb-6">Order Summary</h2>
-            <div className="bg-card p-6 shadow-soft">
-              <div className="space-y-4 mb-6">
-                {items.map((item) => (
-                  <div key={`${item.product.id}:${item.variant?.id ?? 'base'}`} className="flex gap-4">
-                    <div className="w-16 h-20 bg-secondary flex-shrink-0 overflow-hidden">
-                      {(item.variant?.image_url || item.product.image_url) ? (
-                        <img
-                          src={item.variant?.image_url || item.product.image_url || ''}
-                          alt={`${item.product.name}${item.variant ? ` — ${item.variant.name}` : ''}`}
-                          loading="lazy"
-                          decoding="async"
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-muted-foreground text-xs">
-                          No image
-                        </div>
-                      )}
-                    </div>
-                    <div className="flex-1">
-                      <h3 className="font-serif text-sm">{item.product.name}</h3>
-                      {item.variant && <p className="text-xs text-muted-foreground">{item.variant.name}</p>}
-                      <p className="text-muted-foreground text-sm">Qty: {item.quantity}</p>
-                    </div>
-                    <p className="text-sm">₹{((item.variant?.price ?? item.product.price) * item.quantity).toFixed(2)}</p>
-                  </div>
-                ))}
+                {couponError && <p className="text-sm text-destructive">{couponError}</p>}
+                {appliedCoupon && <p className="text-sm text-green-600">Coupon {appliedCoupon.code} applied.</p>}
               </div>
-
-              <div className="border-t border-border pt-4 space-y-2">
-                <div className="mb-4 space-y-2">
-                  <Label htmlFor="coupon-code">Coupon code</Label>
-                  <div className="flex gap-2">
-                    <Input id="coupon-code" value={couponCode} onChange={event => setCouponCode(event.target.value)} placeholder="Enter coupon code" disabled={isPlacingOrder || !!appliedCoupon} />
-                    <Button type="button" variant="outline" onClick={() => void applyCoupon()} disabled={isPlacingOrder || isApplyingCoupon || !!appliedCoupon}>
-                      <Tag className="mr-2 h-4 w-4" />{isApplyingCoupon ? 'Applying...' : appliedCoupon ? 'Applied' : 'Apply'}
-                    </Button>
-                  </div>
-                  {couponError && <p className="text-sm text-destructive">{couponError}</p>}
-                  {appliedCoupon && <p className="text-sm text-green-600">Coupon {appliedCoupon.code} applied.</p>}
-                </div>
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted-foreground">Subtotal</span>
-                  <span>₹{totalPrice.toFixed(2)}</span>
-                </div>
-                {discountAmount > 0 && <div className="flex justify-between text-sm text-green-600"><span>Discount</span><span>-₹{discountAmount.toFixed(2)}</span></div>}
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted-foreground">Shipping</span>
-                  <span>Quoted after order</span>
-                </div>
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted-foreground">GST (5%)</span>
-                  <span>₹{gstAmount.toFixed(2)}</span>
-                </div>
-                <div className="flex justify-between font-medium pt-2 border-t border-border">
-                  <span>Total</span>
-                  <span className="font-serif text-lg">₹{grandTotal.toFixed(2)}</span>
-                </div>
-                <p className="text-xs text-muted-foreground">We verify current prices, stock, and coupon availability when you place the order.</p>
+              <div className="flex justify-between text-sm">
+                <span className="text-muted-foreground">Subtotal</span>
+                <span>₹{totalPrice.toFixed(2)}</span>
               </div>
+              {discountAmount > 0 && <div className="flex justify-between text-sm text-green-600"><span>Discount</span><span>-₹{discountAmount.toFixed(2)}</span></div>}
+              <div className="flex justify-between text-sm">
+                <span className="text-muted-foreground">Shipping</span>
+                <span>{COURIER_QUOTE_LABEL}</span>
+              </div>
+              <div className="flex justify-between text-sm">
+                <span className="text-muted-foreground">GST (5%)</span>
+                <span>₹{gstAmount.toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between font-medium pt-2 border-t border-border">
+                <span>Product total</span>
+                <span className="font-serif text-lg">₹{grandTotal.toFixed(2)}</span>
+              </div>
+              <p className="text-xs text-muted-foreground">We verify current prices, stock, and coupon availability when you place the order.</p>
             </div>
           </div>
         </div>
-      )}
+      </div>
+      <p className="mt-8 text-center text-sm text-muted-foreground">
+        <Link to={faqPath} className="underline underline-offset-4">Need help with checkout?</Link>
+      </p>
     </div>
   );
 }
