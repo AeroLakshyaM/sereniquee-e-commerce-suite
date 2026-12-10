@@ -18,7 +18,7 @@ import { Tag, UserCircle, ShoppingBag } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Banknote, CheckCircle2, ClipboardCopy, Clock3, Truck } from 'lucide-react';
+import { Banknote, CheckCircle2, ClipboardCopy, Clock3, LoaderCircle, Truck } from 'lucide-react';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { useStorefrontBasePath, useStorefrontPath } from '@/contexts/StorefrontContext';
 
@@ -63,6 +63,9 @@ export default function Checkout() {
   const [upiSecondsLeft, setUpiSecondsLeft] = useState<number | null>(null);
   const [isCancelingPayment, setIsCancelingPayment] = useState(false);
   const [cancelPaymentOpen, setCancelPaymentOpen] = useState(false);
+  const [isPlacingOrder, setIsPlacingOrder] = useState(false);
+  const [checkoutError, setCheckoutError] = useState('');
+  const orderSubmissionInFlight = useRef(false);
   const checkoutKeyStorage = useRef<string | null>(null);
   const checkoutKeyMemory = useRef<Record<string, string>>({});
   const utrSubmissionInFlight = useRef(false);
@@ -170,7 +173,7 @@ export default function Checkout() {
     };
     void resumePayment();
     return () => { cancelled = true; };
-  }, [searchParams, navigate, toast]);
+  }, [searchParams, navigate, toast, checkoutPath]);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
@@ -243,7 +246,7 @@ export default function Checkout() {
     void refreshExpiry();
     const timer = window.setInterval(() => void refreshExpiry(), 1000);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [pendingPayment, user, toast]);
+  }, [pendingPayment, user, toast, homePath, navigate, storeBasePath]);
 
   const submitUtr = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -308,6 +311,7 @@ export default function Checkout() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (orderSubmissionInFlight.current || isApplyingCoupon) return;
 
     if (items.length === 0) {
       toast({
@@ -318,21 +322,14 @@ export default function Checkout() {
       return;
     }
 
+    const customerEmail = user?.email || formData.email;
     const shippingAddress = `${formData.fullName}\n${formData.address}\n${formData.city}, ${formData.postalCode}\n${formData.country}\n${formData.phone}`;
+    orderSubmissionInFlight.current = true;
+    setIsPlacingOrder(true);
+    setCheckoutError('');
 
     try {
-      if (user) {
-        await updateProfile.mutateAsync({
-          full_name: formData.fullName,
-          phone: formData.phone,
-          address: formData.address,
-          city: formData.city,
-          postal_code: formData.postalCode,
-          country: formData.country,
-        });
-      }
-
-      const checkoutIdentity = user?.id || formData.email.trim().toLowerCase() || 'guest';
+      const checkoutIdentity = user?.id || customerEmail.trim().toLowerCase() || 'guest';
       const storageKey = `sereniquee-checkout-attempt:${checkoutIdentity}`;
       checkoutKeyStorage.current = storageKey;
       let idempotencyKey: string;
@@ -348,7 +345,7 @@ export default function Checkout() {
         items: mapCartToCheckoutItems(items),
         idempotencyKey,
         customerName: formData.fullName,
-        customerEmail: formData.email,
+        customerEmail,
         customerPhone: formData.phone,
         shippingAddress,
         couponCode: appliedCoupon?.code,
@@ -356,11 +353,28 @@ export default function Checkout() {
         specialRequirements: formData.specialRequirements || null,
       });
 
+      if (createdOrder.payment_status === 'failed') {
+        clearCheckoutAttemptKey();
+        setCheckoutError('The previous payment attempt has closed. Choose a payment method and submit again to start a new order.');
+        return;
+      }
+
+      if (user) {
+        updateProfile.mutate({
+          full_name: formData.fullName,
+          phone: formData.phone,
+          address: formData.address,
+          city: formData.city,
+          postal_code: formData.postalCode,
+          country: formData.country,
+        });
+      }
+
       const paymentDetails: PendingUpiOrder = {
         id: createdOrder.id,
         orderNumber: createdOrder.order_number,
         amount: Number(createdOrder.total_amount),
-        guestEmail: formData.email,
+        guestEmail: customerEmail,
         guestName: formData.fullName,
         createdAt: new Date().toISOString(),
         expiresAt: createdOrder.payment_expires_at || undefined,
@@ -368,7 +382,8 @@ export default function Checkout() {
       if (Math.abs(paymentDetails.amount - grandTotal) >= 0.01) {
         toast({ title: 'Order total updated', description: `The verified total is ₹${paymentDetails.amount.toFixed(2)} based on current prices and coupon availability.` });
       }
-      if (paymentMethod === 'cod') {
+      // A retry can return an order created before the shopper switched payment methods.
+      if (createdOrder.payment_status !== 'pending_payment') {
         clearCart();
         clearCheckoutAttemptKey();
         toast({ title: 'Order placed', description: `Order total ₹${paymentDetails.amount.toFixed(2)}. Your courier shipping fee will be quoted by email and paid separately before dispatch.` });
@@ -378,19 +393,18 @@ export default function Checkout() {
         setPendingPayment(paymentDetails);
         clearCheckoutAttemptKey();
       }
-      return;
     } catch (error) {
-      reportClientError('checkout_failure', error);
-      const message = error instanceof Error ? error.message : 'Something went wrong. Please try again.';
-      if (message.toLowerCase().includes('coupon')) {
+      const rpcError = error as { code?: string; message?: string } | null;
+      const validationMessage = rpcError?.code === 'P0001' ? rpcError.message : undefined;
+      if (!validationMessage) reportClientError('checkout_failure', error);
+      if (validationMessage?.toLowerCase().includes('coupon')) {
         setAppliedCoupon(null);
-        setCouponError(message);
+        setCouponError(validationMessage);
       }
-      toast({
-        title: 'Order failed',
-        description: message,
-        variant: 'destructive',
-      });
+      setCheckoutError(validationMessage || 'We couldn’t confirm your order. Try again to check the same order without placing it twice.');
+    } finally {
+      orderSubmissionInFlight.current = false;
+      setIsPlacingOrder(false);
     }
   };
 
@@ -570,140 +584,157 @@ export default function Checkout() {
                 </span>
               )}
             </div>
-            <form onSubmit={handleSubmit} className="space-y-6">
-              <div className="grid sm:grid-cols-2 gap-4">
+            <form onSubmit={handleSubmit} aria-busy={isPlacingOrder}>
+              <fieldset disabled={isPlacingOrder} className="space-y-6">
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <Label htmlFor="fullName">Full Name</Label>
+                    <Input
+                      id="fullName"
+                      name="fullName"
+                      autoComplete="name"
+                      value={formData.fullName}
+                      onChange={handleChange}
+                      required
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="email">Email</Label>
+                    <Input
+                      id="email"
+                      name="email"
+                      type="email"
+                      autoComplete="email"
+                      value={user?.email || formData.email}
+                      onChange={handleChange}
+                      required
+                      readOnly={!!user?.email}
+                      placeholder={user ? user.email || '' : 'your.email@example.com'}
+                    />
+                    {checkoutMode === 'guest' && !user && (
+                      <p className="text-xs text-muted-foreground">
+                        Order confirmation will be sent to this email
+                      </p>
+                    )}
+                  </div>
+                </div>
+
                 <div className="space-y-2">
-                  <Label htmlFor="fullName">Full Name</Label>
+                  <Label htmlFor="phone">Phone</Label>
                   <Input
-                    id="fullName"
-                    name="fullName"
-                    value={formData.fullName}
+                    id="phone"
+                    name="phone"
+                    type="tel"
+                    autoComplete="tel"
+                    value={formData.phone}
                     onChange={handleChange}
                     required
                   />
                 </div>
+
                 <div className="space-y-2">
-                  <Label htmlFor="email">Email</Label>
-                  <Input
-                    id="email"
-                    name="email"
-                    type="email"
-                    value={formData.email}
+                  <Label htmlFor="address">Address</Label>
+                  <Textarea
+                    id="address"
+                    name="address"
+                    autoComplete="street-address"
+                    value={formData.address}
                     onChange={handleChange}
                     required
-                    disabled={!!user}
-                    placeholder={user ? user.email || '' : 'your.email@example.com'}
+                    rows={3}
                   />
-                  {checkoutMode === 'guest' && !user && (
-                    <p className="text-xs text-muted-foreground">
-                      Order confirmation will be sent to this email
-                    </p>
-                  )}
                 </div>
-              </div>
 
-              <div className="space-y-2">
-                <Label htmlFor="phone">Phone</Label>
-                <Input
-                  id="phone"
-                  name="phone"
-                  type="tel"
-                  value={formData.phone}
-                  onChange={handleChange}
-                  required
-                />
-              </div>
+                <div className="grid sm:grid-cols-3 gap-4">
+                  <div className="space-y-2">
+                    <Label htmlFor="city">City</Label>
+                    <Input
+                      id="city"
+                      name="city"
+                      autoComplete="address-level2"
+                      value={formData.city}
+                      onChange={handleChange}
+                      required
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="postalCode">Postal Code</Label>
+                    <Input
+                      id="postalCode"
+                      name="postalCode"
+                      autoComplete="postal-code"
+                      value={formData.postalCode}
+                      onChange={handleChange}
+                      required
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="country">Country</Label>
+                    <Input
+                      id="country"
+                      name="country"
+                      autoComplete="country-name"
+                      value={formData.country}
+                      onChange={handleChange}
+                      required
+                    />
+                  </div>
+                </div>
 
-              <div className="space-y-2">
-                <Label htmlFor="address">Address</Label>
-                <Textarea
-                  id="address"
-                  name="address"
-                  value={formData.address}
-                  onChange={handleChange}
-                  required
-                  rows={3}
-                />
-              </div>
-
-              <div className="grid sm:grid-cols-3 gap-4">
                 <div className="space-y-2">
-                  <Label htmlFor="city">City</Label>
-                  <Input
-                    id="city"
-                    name="city"
-                    value={formData.city}
+                  <Label htmlFor="specialRequirements" className="flex items-center gap-2">
+                    <span>Special Requirements (Optional)</span>
+                    <span className="text-xs text-muted-foreground font-normal">- Gift wrapping, custom message, etc.</span>
+                  </Label>
+                  <Textarea
+                    id="specialRequirements"
+                    name="specialRequirements"
+                    value={formData.specialRequirements}
                     onChange={handleChange}
-                    required
+                    placeholder="Any special instructions for your order? E.g., gift wrapping, custom message, delivery instructions, personalization requests, etc."
+                    rows={4}
+                    className="resize-none border-2 focus:border-primary transition-colors"
                   />
+                  <p className="text-xs text-muted-foreground flex items-start gap-1">
+                    <span className="text-primary mt-0.5"></span>
+                    <span>
+                      Let us know if you have any special requests for this order. We'll do our best to accommodate your needs!
+                    </span>
+                  </p>
                 </div>
-                <div className="space-y-2">
-                  <Label htmlFor="postalCode">Postal Code</Label>
-                  <Input
-                    id="postalCode"
-                    name="postalCode"
-                    value={formData.postalCode}
-                    onChange={handleChange}
-                    required
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="country">Country</Label>
-                  <Input
-                    id="country"
-                    name="country"
-                    value={formData.country}
-                    onChange={handleChange}
-                    required
-                  />
-                </div>
-              </div>
 
-              <div className="space-y-2">
-                <Label htmlFor="specialRequirements" className="flex items-center gap-2">
-                  <span>Special Requirements (Optional)</span>
-                  <span className="text-xs text-muted-foreground font-normal">- Gift wrapping, custom message, etc.</span>
-                </Label>
-                <Textarea
-                  id="specialRequirements"
-                  name="specialRequirements"
-                  value={formData.specialRequirements}
-                  onChange={handleChange}
-                  placeholder="Any special instructions for your order? E.g., gift wrapping, custom message, delivery instructions, personalization requests, etc."
-                  rows={4}
-                  className="resize-none border-2 focus:border-primary transition-colors"
-                />
-                <p className="text-xs text-muted-foreground flex items-start gap-1">
-                  <span className="text-primary mt-0.5"></span>
-                  <span>
-                    Let us know if you have any special requests for this order. We'll do our best to accommodate your needs!
-                  </span>
-                </p>
-              </div>
-
-              <div className="space-y-3">
-                <Label>Payment method</Label>
-                <p className="text-sm text-muted-foreground">The amount below covers products and tax only. We will email a courier-based shipping quote after you place the order. Shipping must be approved and paid separately before dispatch.</p>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <button type="button" aria-pressed={paymentMethod === 'upi'} onClick={() => setPaymentMethod('upi')} className={`rounded-lg border p-4 text-left transition-colors ${paymentMethod === 'upi' ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-border hover:border-primary/50'}`}>
-                    <span className="flex items-center gap-2 font-medium"><Banknote className="h-4 w-4" /> UPI payment</span>
-                    <span className="mt-1 block text-xs text-muted-foreground">Pay for products by QR or UPI ID. Shipping is quoted separately after your order.</span>
-                  </button>
-                  <button type="button" aria-pressed={paymentMethod === 'cod'} onClick={() => setPaymentMethod('cod')} className={`rounded-lg border p-4 text-left transition-colors ${paymentMethod === 'cod' ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-border hover:border-primary/50'}`}>
-                    <span className="flex items-center gap-2 font-medium"><Truck className="h-4 w-4" /> Cash on delivery</span>
-                    <span className="mt-1 block text-xs text-muted-foreground">Product amount is due on delivery; shipping is quoted and paid separately before dispatch.</span>
-                  </button>
+                <div className="space-y-3">
+                  <Label>Payment method</Label>
+                  <p className="text-sm text-muted-foreground">The amount below covers products and tax only. We will email a courier-based shipping quote after you place the order. Shipping must be approved and paid separately before dispatch.</p>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <button type="button" aria-pressed={paymentMethod === 'upi'} onClick={() => setPaymentMethod('upi')} className={`rounded-lg border p-4 text-left transition-colors ${paymentMethod === 'upi' ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-border hover:border-primary/50'}`}>
+                      <span className="flex items-center gap-2 font-medium"><Banknote className="h-4 w-4" /> UPI payment</span>
+                      <span className="mt-1 block text-xs text-muted-foreground">Pay for products by QR or UPI ID. Shipping is quoted separately after your order.</span>
+                    </button>
+                    <button type="button" aria-pressed={paymentMethod === 'cod'} onClick={() => setPaymentMethod('cod')} className={`rounded-lg border p-4 text-left transition-colors ${paymentMethod === 'cod' ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-border hover:border-primary/50'}`}>
+                      <span className="flex items-center gap-2 font-medium"><Truck className="h-4 w-4" /> Cash on delivery</span>
+                      <span className="mt-1 block text-xs text-muted-foreground">Product amount is due on delivery; shipping is quoted and paid separately before dispatch.</span>
+                    </button>
+                  </div>
                 </div>
-              </div>
 
-              <Button
-                type="submit"
-                disabled={createOrder.isPending || (paymentMethod === 'upi' && (!UPI_ID || !UPI_QR_IMAGE_URL))}
-                className="w-full bg-primary text-primary-foreground py-6 hover:bg-primary/90 active:scale-[0.98] transition-all"
-              >
-                {createOrder.isPending ? 'Processing...' : paymentMethod === 'cod' ? `Place order with COD · ₹${grandTotal.toFixed(2)}` : !UPI_ID || !UPI_QR_IMAGE_URL ? 'UPI payment setup required' : `Continue to UPI payment · ₹${grandTotal.toFixed(2)}`}
-              </Button>
-              {paymentMethod === 'upi' && (!UPI_ID || !UPI_QR_IMAGE_URL) && <p className="text-xs text-muted-foreground">UPI checkout will be available after the store payment ID and QR code are configured.</p>}
+                {checkoutError && (
+                  <Alert variant="destructive">
+                    <AlertTitle>Checkout needs attention</AlertTitle>
+                    <AlertDescription>{checkoutError}</AlertDescription>
+                  </Alert>
+                )}
+                <Button
+                  type="submit"
+                  disabled={isPlacingOrder || isApplyingCoupon || (paymentMethod === 'upi' && (!UPI_ID || !UPI_QR_IMAGE_URL))}
+                  className="w-full bg-primary text-primary-foreground py-6 hover:bg-primary/90 active:scale-[0.98] transition-all"
+                >
+                  {isPlacingOrder ? (
+                    <><LoaderCircle className="mr-2 h-4 w-4 motion-safe:animate-spin" aria-hidden="true" /> Confirming your order…</>
+                  ) : paymentMethod === 'cod' ? `Place order with COD · ₹${grandTotal.toFixed(2)}` : !UPI_ID || !UPI_QR_IMAGE_URL ? 'UPI payment setup required' : `Continue to UPI payment · ₹${grandTotal.toFixed(2)}`}
+                </Button>
+                {paymentMethod === 'upi' && (!UPI_ID || !UPI_QR_IMAGE_URL) && <p className="text-xs text-muted-foreground">UPI checkout will be available after the store payment ID and QR code are configured.</p>}
+              </fieldset>
             </form>
           </div>
 
@@ -742,8 +773,8 @@ export default function Checkout() {
                 <div className="mb-4 space-y-2">
                   <Label htmlFor="coupon-code">Coupon code</Label>
                   <div className="flex gap-2">
-                    <Input id="coupon-code" value={couponCode} onChange={event => setCouponCode(event.target.value)} placeholder="Enter coupon code" disabled={!!appliedCoupon} />
-                    <Button type="button" variant="outline" onClick={() => void applyCoupon()} disabled={isApplyingCoupon || !!appliedCoupon}>
+                    <Input id="coupon-code" value={couponCode} onChange={event => setCouponCode(event.target.value)} placeholder="Enter coupon code" disabled={isPlacingOrder || !!appliedCoupon} />
+                    <Button type="button" variant="outline" onClick={() => void applyCoupon()} disabled={isPlacingOrder || isApplyingCoupon || !!appliedCoupon}>
                       <Tag className="mr-2 h-4 w-4" />{isApplyingCoupon ? 'Applying...' : appliedCoupon ? 'Applied' : 'Apply'}
                     </Button>
                   </div>

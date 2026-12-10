@@ -10,7 +10,8 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "db:migrate": "node scripts/migrate-supabase.mjs"
   },
   "dependencies": {
     "@emailjs/browser": "^4.4.1",

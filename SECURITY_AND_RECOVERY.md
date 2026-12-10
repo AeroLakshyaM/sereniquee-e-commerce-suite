@@ -3,14 +3,15 @@
 ## Secrets
 
 - Store `GEMINI_API_KEY`, `RESEND_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, and `VITE_SUPABASE_URL` in Vercel server environment settings. The Supabase publishable/anon key and UPI display settings are public browser configuration.
-- Never commit `.env`. It is ignored by Git; `.env.example` contains placeholders only.
-- A Gemini key previously placed in `VITE_GEMINI_API_KEY` was included in browser builds and may remain in Git history. Revoke/rotate that key in Google AI Studio, set the replacement as `GEMINI_API_KEY` in Vercel, redeploy, and remove the old key from any local or deployment settings.
+- Use ignored `.env.local` for local storefront configuration and `.env.example` as a template.
+- Revoke the exposed Gemini key in Google AI Studio and review Gemini API usage and billing for its Google Cloud project. Store the replacement as `GEMINI_API_KEY` in Vercel’s server environment, remove any `VITE_GEMINI_API_KEY` setting, and redeploy. Previous commits can still contain the revoked key.
 - Restrict Vercel production environment access to trusted administrators and rotate service-role/email keys immediately if exposed.
 
 ## Database and storage access
 
 - Browser code uses the Supabase publishable/anon key. Row Level Security remains the boundary for customer data; the service-role key is only used by server API handlers.
-- Customer order creation, payment submission, expiration, and quote actions use restricted database functions. Phase 6 removes direct customer writes to `orders` and `order_items`; public custom-order and newsletter inserts now go through rate-limited server endpoints.
+- Customer order creation, line items, stock reservation, and coupon usage run in the `create_checkout_order` transaction. The checkout write restriction migration removes the legacy item policy and shopper access to the inventory and coupon helpers. The offline invoice policy authorizes authenticated admins for offline orders.
+- Public custom-order and newsletter inserts go through rate-limited server endpoints.
 - Admin API routes verify the Supabase access token and the `admin` role on the server.
 - Payment proof storage must remain a private bucket with the 5 MB image MIME limits from the payment-proof migration. Only admins can read/delete proof objects; upload is allowed only for an eligible pending-payment order path, and the payment-submission RPC verifies the account or guest email before accepting the UTR/proof reference.
 - Apply `supabase/migrations/20261023020000_phase6_security_hardening.sql` before deploying these server form endpoints. Review new policies/functions in Supabase after migration.
@@ -55,7 +56,23 @@ Supabase's database backup documentation explains plan-based retention and that 
 
 ## Release checklist
 
-- [ ] Review migrations and apply pending migrations to the intended Supabase project.
+| Environment | Supabase target |
+| --- | --- |
+| Development | Local CLI stack `sereniquee-candles`, with the storefront URL `http://127.0.0.1:54321` when testing locally. |
+| Staging | A separate active Supabase project is needed. Set `SUPABASE_STAGING_PROJECT_REF` to its ref and use its URL and publishable key in the staging storefront. |
+| Production | `iecjokrpjplmrjnvneuh`. The previous project in `supabase/config.toml` is inactive. |
+
+Use Supabase CLI v3 or later. For hosted targets, supply `SUPABASE_DB_URL` through deployment secrets with the project’s direct or session pooler connection string (port 5432). The wrapper displays the stage and project ref, verifies the connection string against the selected target, and defaults to a dry run. Use `--apply` after reviewing the pending migration list.
+
+```powershell
+npm run db:migrate -- development
+npm run db:migrate -- staging
+npm run db:migrate -- production
+```
+
+Production has dashboard-applied schema changes and a migration history that differs from this repository. Reconcile that history against the actual schema before running a production migration push. Validate the checkout restriction migration and run `scripts/verify-checkout.sql` using the local or staging SQL editor or `psql` with `ON_ERROR_STOP=1`. The script rolls back its fixtures. Use the staging storefront to smoke-test orders and invoices through the UI before release.
+
+- [ ] Check the target and migration history, review the dry run, and apply only the reviewed migrations.
 - [ ] Verify Vercel production settings: `VITE_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `RESEND_API_KEY`, and `GEMINI_API_KEY`; ensure no private key uses a `VITE_` prefix.
 - [ ] Confirm `.env` is ignored and not included in the commit; rotate any key previously exposed in browser builds or Git history.
 - [ ] Run `npm run build` and inspect deployment logs for API type/runtime errors.

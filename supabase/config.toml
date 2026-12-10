@@ -1,1 +1,2 @@
-project_id = "vylctyndebjcdkeszmam"
+# Local Supabase stack identifier. Hosted targets are checked by npm run db:migrate.
+project_id = "sereniquee-candles"
